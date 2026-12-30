@@ -1,6 +1,6 @@
 # Subscription usage
 
-A drop-in extension for [Pi Pocket](https://github.com/TannerMidd/pi-pocket). It adds a page to the rail. The page shows how much of your Claude, ChatGPT (Codex), OpenCode Go, Grok, Z.ai, and MiniMax plans you used, and when each limit resets. When Pi has a DeepSeek key, it also shows the DeepSeek balance, in money left rather than a percentage.
+A drop-in extension for [Pi Pocket](https://github.com/TannerMidd/pi-pocket). It adds a page to the rail. The page shows how much of your Claude, Claude Code, ChatGPT (Codex), OpenCode Go, Grok, Z.ai, and MiniMax plans you used, and when each limit resets. When Pi has a DeepSeek key, it also shows the DeepSeek balance, in money left rather than a percentage.
 
 ## Install
 
@@ -9,6 +9,7 @@ In Pi Pocket 0.14 or newer, open **Menu → Extensions → Find extensions**, an
 You can also copy these files into the extensions folder of Pi Pocket (`~/.pi-pocket/extensions/`), with the same names:
 
 - `subscription-usage.ts`
+- `subscription-usage/programs.ts`
 - `subscription-usage/index.js`
 - `subscription-usage/look.css`
 
@@ -16,6 +17,7 @@ You can also copy these files into the extensions folder of Pi Pocket (`~/.pi-po
 
 - **On the server:** it adds one route, `GET usage`, for the owner only. The route asks each service for your usage:
     - Claude and OpenCode Go: with the sign-ins that Pi already has on this computer.
+    - Claude Code: for the plan behind Pi Pocket's **Claude Code** provider. It starts your own `claude` for a moment and asks it for what `/usage` shows. Claude Code uses its own sign-in, which this extension never reads, and no prompt is sent, so none of the plan is used. It starts only when you open the page, use the command, or have a session on a Claude Code model open, and at most every 5 minutes unless you tap Refresh. Without Claude Code, or without a plan in it, the page leaves it out. Anthropic calls this request experimental: when a version of Claude Code does not have it, the card says so.
     - ChatGPT (Codex): it starts the Codex CLI (`codex app-server`), which uses its own sign-in. The Codex CLI must be installed and signed in (`codex login`).
     - Grok: with Pi's xAI sign-in for SuperGrok or X Premium (Menu → Providers). It reads the shared weekly pool, as the Grok CLI does. An xAI API key has no plan, so the page leaves Grok out.
     - Z.ai: with Pi's Z.ai key, for a GLM Coding Plan. It reads the 5-hour (and, on bigger plans, weekly) token windows and the monthly count of web search, web reader, and Zread calls. Without a Z.ai key, the page leaves Z.ai out.
@@ -40,6 +42,10 @@ OpenCode Go ──────────────────────�
 In the margin, `▸` marks the limit in force, `!` a warning, and `!!` a critical level. A Pi Pocket command needs a `-` in its name, so it is `/usage-plans`, not `/usage`; typing `/usage` suggests it.
 
 It runs no tools and changes nothing in your sessions, other than the cards that you post.
+
+## Test
+
+Copy the files and `subscription-usage.test.ts` into a drop-in folder of Pi Pocket, where its packages are, then run `node --test subscription-usage.test.ts`. It uses a fake `claude`, and asks no service.
 
 ## License
 
