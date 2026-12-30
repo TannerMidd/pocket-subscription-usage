@@ -172,6 +172,7 @@ test("Claude Code is asked again after 5 minutes, or for a refresh after 10 seco
     assert.equal(started().length, 2);
 
     t.mock.timers.tick(5 * minute);
+    assert.equal(card(await usage("background=1")), undefined);
     await usage();
     assert.equal(started().length, 3);
 });

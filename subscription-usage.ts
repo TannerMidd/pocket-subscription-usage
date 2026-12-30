@@ -1047,7 +1047,11 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
     });
 
     /** Claude Code apart from the rest: it is started only for a person who looks, or for a session that runs on it. */
-    const code = kept(() => claudeCode(limit()));
+    const code = kept(async () => {
+        const report = await claudeCode(limit());
+
+        return report === undefined ? [] : [report];
+    });
 
     /** Every plan, for the page and the command. In the background, Claude Code's is only what was read lately. */
     const usage = async (fresh: boolean, background = false) => {
@@ -1065,7 +1069,7 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
             // The oldest of the two: no number is older than the page says.
             at: Math.min(rest.at, own?.at ?? Infinity),
             // The plans that answered first, each group in its own order: what failed goes to the end.
-            reports: [...(own?.value ? [own.value] : []), ...rest.value].sort(
+            reports: [...(own?.value ?? []), ...rest.value].sort(
                 (a, b) => Number(b.ok) - Number(a.ok),
             ),
         };
@@ -1103,8 +1107,8 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
                     mapped.report === "claude-code"
                         ? await code.get(fresh, STATUS_MAX_AGE_MS)
                         : await services.get(fresh, STATUS_MAX_AGE_MS);
-                const report = (Array.isArray(value) ? value : [value]).find(
-                    (each): each is OkReport => each?.id === mapped.report && each.ok,
+                const report = value.find(
+                    (each): each is OkReport => each.id === mapped.report && each.ok,
                 );
 
                 return {
