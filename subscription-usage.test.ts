@@ -136,6 +136,23 @@ test("Claude Code is not started for the badge, nor for another provider's sessi
     assert.equal(started().length, 1);
 });
 
+test("Claude Code comes first when it answers, and after the plans that did when it does not", async (t) => {
+    process.env.DEEPSEEK_API_KEY = "sk-fake";
+    t.after(() => delete process.env.DEEPSEEK_API_KEY);
+    t.mock.method(globalThis, "fetch", async () =>
+        Response.json({ balance_infos: [{ currency: "USD", total_balance: "5" }] }),
+    );
+    const order = async () =>
+        (await load().usage()).reports
+            .map((each: any) => each.id)
+            .filter((id: string) => id === "claude-code" || id === "deepseek");
+
+    assert.deepEqual(await order(), ["claude-code", "deepseek"]);
+
+    says({ subtype: "error" });
+    assert.deepEqual(await order(), ["deepseek", "claude-code"]);
+});
+
 test("without a plan in Claude Code there is no card", async () => {
     says({ subtype: "success", response: { rate_limits_available: false, rate_limits: null } });
 
