@@ -1062,7 +1062,8 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
         ]);
 
         return {
-            at: rest.at,
+            // The oldest of the two: no number is older than the page says.
+            at: Math.min(rest.at, own?.at ?? Infinity),
             // The plans that answered first, each group in its own order: what failed goes to the end.
             reports: [...(own?.value ? [own.value] : []), ...rest.value].sort(
                 (a, b) => Number(b.ok) - Number(a.ok),
@@ -1102,9 +1103,9 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
                     mapped.report === "claude-code"
                         ? await code.get(fresh, STATUS_MAX_AGE_MS)
                         : await services.get(fresh, STATUS_MAX_AGE_MS);
-                const report = [value]
-                    .flat()
-                    .find((each): each is OkReport => each?.id === mapped.report && each.ok);
+                const report = (Array.isArray(value) ? value : [value]).find(
+                    (each): each is OkReport => each?.id === mapped.report && each.ok,
+                );
 
                 return {
                     at,

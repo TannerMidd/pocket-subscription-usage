@@ -214,6 +214,8 @@ export async function askClaudeCode(
                     "--strict-mcp-config",
                     "--disable-slash-commands",
                     "--no-session-persistence",
+                    "--permission-mode",
+                    "dontAsk",
                 ],
                 env: { ...env, DISABLE_AUTOUPDATER: "1" },
                 first: {

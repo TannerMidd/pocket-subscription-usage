@@ -153,6 +153,36 @@ test("Claude Code comes first when it answers, and after the plans that did when
     assert.deepEqual(await order(), ["deepseek", "claude-code"]);
 });
 
+test("Claude Code is asked again after 5 minutes, or for a refresh after 10 seconds", async (t) => {
+    const minute = 60_000;
+
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { usage } = load();
+    const { at } = await usage();
+
+    t.mock.timers.tick(4 * minute);
+    // The other plans were read again, and the page tells the time of the oldest numbers.
+    assert.equal((await usage()).at, at);
+    assert.equal(started().length, 1);
+
+    await usage("fresh=1");
+    assert.equal(started().length, 2);
+    t.mock.timers.tick(5_000);
+    await usage("fresh=1");
+    assert.equal(started().length, 2);
+
+    t.mock.timers.tick(5 * minute);
+    await usage();
+    assert.equal(started().length, 3);
+});
+
+test("without Claude Code there is no card", async (t) => {
+    process.env.PATH = join(root, "nothing-here");
+    t.after(() => (process.env.PATH = bin));
+
+    assert.equal(card(await load().usage()), undefined);
+});
+
 test("without a plan in Claude Code there is no card", async () => {
     says({ subtype: "success", response: { rate_limits_available: false, rate_limits: null } });
 
