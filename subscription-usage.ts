@@ -1,16 +1,15 @@
 /**
- * Subscription usage: a page on the rail with how much of your Claude, ChatGPT (Codex), OpenCode Go, Grok, Z.ai, and
- * MiniMax plans is used, and when each limit resets, plus the DeepSeek balance when Pi has a DeepSeek key. The server
- * asks each service with the sign-ins already on this machine, so no key or token reaches the browser. The command
- * `/usage-plans` posts the same usage as a card in the session.
+ * Subscription usage: a page on the rail with how much of your Claude (Pi's sign-in, and Claude Code's), ChatGPT
+ * (Codex), OpenCode Go, Grok, Z.ai, and MiniMax plans is used, and when each limit resets, plus the DeepSeek balance
+ * when Pi has a DeepSeek key. The server asks each service with the sign-ins already on this machine, so no key or token
+ * reaches the browser. The command `/usage-plans` posts the same usage as a card in the session.
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { homedir } from "node:os";
-import { createInterface } from "node:readline";
+import type { ChildProcess } from "node:child_process";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 // A type import is gone when the module runs: only the type checker reads this path. Pi Pocket links the public types
 // beside the drop-in, as `_pocket.d.ts`.
 import type { Web } from "./_pocket.d.ts";
+import { askClaudeCode, askCodex, Said } from "./subscription-usage/programs.ts";
 
 /** The version of Pi Pocket's extension API this module is written for. */
 export const pocketApi = 1;
@@ -44,11 +43,12 @@ type OkReport = Extract<Report, { ok: true }>;
 
 /**
  * The plan report that a Pi model provider belongs to, and the name that fits the status line. The report's credentials
- * are Pi's sign-in to the provider (Codex's are the Codex CLI's own): a regional or API-key variant with another
+ * are Pi's sign-in to the provider (Codex's and Claude Code's are their CLI's own): a regional or API-key variant with another
  * sign-in shows no quota.
  */
 const PROVIDER_REPORTS: Record<string, { report: string; label: string }> = {
     anthropic: { report: "anthropic", label: "Claude" },
+    "claude-code": { report: "claude-code", label: "Claude Code" },
     "openai-codex": { report: "openai", label: "Codex" },
     "opencode-go": { report: "opencode-go", label: "OpenCode Go" },
     xai: { report: "xai", label: "Grok" },
@@ -232,9 +232,6 @@ export function usageCard(data: { at: number; reports: Report[] }, now = Date.no
     return lines.join("\n");
 }
 
-/** Words this module wrote itself, safe to show. Anything else that goes wrong is told in fixed words. */
-class Said extends Error {}
-
 /** A percent from a service: a finite number, else 0. */
 function percentOf(value: unknown): number {
     const number = Number(value);
@@ -319,6 +316,44 @@ function claudeLabel(limit: Record<string, any>): string {
     }
 }
 
+/** The limits in Anthropic's usage answer, the same from its service and from Claude Code. */
+function claudeLimits(data: Record<string, any>): Limit[] {
+    if (Array.isArray(data.limits)) {
+        return data.limits
+            .filter((limit: unknown) => limit !== null && typeof limit === "object")
+            .map((limit: Record<string, any>) => {
+                const percent = percentOf(limit.percent);
+
+                return {
+                    label: claudeLabel(limit),
+                    percent,
+                    ...resetOf(limit.resets_at),
+                    level: levelOf(percent, limit.severity),
+                    binding: limit.is_active === true,
+                };
+            });
+    }
+
+    // An older answer: the 5-hour and weekly windows alone.
+    return [
+        ["five_hour", "5-hour session"],
+        ["seven_day", "Week, all models"],
+    ].flatMap(([field, label]) => {
+        const window = data[field!];
+
+        if (window === null || typeof window !== "object") {
+            return [];
+        }
+
+        const percent = percentOf(window.utilization);
+
+        return [{ label: label!, percent, ...resetOf(window.resets_at), level: levelOf(percent) }];
+    });
+}
+
+const extraUsage = (data: Record<string, any>) =>
+    data.extra_usage?.is_enabled === true ? "Extra usage is on." : "Extra usage is off.";
+
 /** A Codex limit's window, as people read it: 300 minutes is "5 hours", 10080 a week. */
 function windowLabel(minutes: unknown): string {
     if (typeof minutes !== "number" || !(minutes > 0)) {
@@ -358,143 +393,38 @@ const spaced = (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2");
 const capitalized = (name: string) => `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
 
 /**
- * Ask Codex's own app server (`codex app-server`, JSON-RPC over stdio) for the account's limits. Codex reads and
- * renews its sign-in itself, so no token passes through here. The server is started for one question and stopped.
+ * An answer that is kept: the last one while it is young enough, else a new one, read once for all who wait for it.
+ * `last` is the kept answer, however old.
  */
-function askCodex(signal: AbortSignal, children: Set<ChildProcess>): Promise<Record<string, any>> {
-    return new Promise((resolve, reject) => {
-        if (signal.aborted) {
-            reject(signal.reason);
+function kept<T>(read: () => Promise<T>) {
+    let last: { at: number; value: T } | undefined;
+    let pending: Promise<{ at: number; value: T }> | undefined;
 
-            return;
-        }
+    return {
+        last: () => last,
+        get: (fresh: boolean, maxAge: number) => {
+            const age = last === undefined ? Infinity : Date.now() - last.at;
 
-        const child = spawn("codex", ["app-server"], {
-            cwd: homedir(),
-            stdio: ["pipe", "pipe", "ignore"],
-        });
-        let done = false;
-
-        // Kept until it ends: the module going waits for it. `close` comes when it ended, and when it never started (no
-        // `codex` to run), when `exit` does not.
-        children.add(child);
-        child.once("close", () => children.delete(child));
-
-        const finish = (run: () => void) => {
-            if (done) {
-                return;
+            if (last !== undefined && (age < MIN_GAP_MS || (!fresh && age < maxAge))) {
+                return Promise.resolve(last);
             }
 
-            done = true;
-            signal.removeEventListener("abort", stop);
-            child.stdin.end();
-            child.kill();
-            // A Codex that does not stop when asked is stopped for good.
-            setTimeout(() => {
-                if (child.exitCode === null && child.signalCode === null) {
-                    child.kill("SIGKILL");
-                }
-            }, 2000).unref();
-            run();
-        };
+            pending ??= read()
+                .then((value) => (last = { at: Date.now(), value }))
+                .finally(() => {
+                    pending = undefined;
+                });
 
-        const stop = () => finish(() => reject(signal.reason));
-        const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
-
-        signal.addEventListener("abort", stop, { once: true });
-        child.stdin.on("error", () => {});
-        child.stdout.on("error", () => {});
-        child.on("error", (error: NodeJS.ErrnoException) =>
-            finish(() =>
-                reject(
-                    error.code === "ENOENT"
-                        ? new Said(
-                              "The Codex CLI is not installed on the server: install it, then run codex login.",
-                          )
-                        : error,
-                ),
-            ),
-        );
-        child.on("exit", () =>
-            finish(() =>
-                reject(
-                    new Said("Codex stopped before it answered: run codex login, then try again."),
-                ),
-            ),
-        );
-
-        // Nothing in here may throw: a throw in a stream's handler is not this promise's to catch, and would stop the
-        // whole server.
-        createInterface({ input: child.stdout }).on("line", (line) => {
-            try {
-                if (done) {
-                    return;
-                }
-
-                let message: unknown;
-
-                try {
-                    message = JSON.parse(line);
-                } catch {
-                    return;
-                }
-
-                if (message === null || typeof message !== "object" || Array.isArray(message)) {
-                    return;
-                }
-
-                const { id, result, method } = message as {
-                    id?: unknown;
-                    result?: unknown;
-                    method?: unknown;
-                };
-
-                // Requests and notifications from Codex carry a method: only answers to ours count.
-                if (method !== undefined) {
-                    return;
-                }
-
-                if (id === 0) {
-                    send({ method: "initialized" });
-                    send({ method: "account/rateLimits/read", id: 1 });
-                } else if (id === 1) {
-                    finish(() =>
-                        result !== null && typeof result === "object"
-                            ? resolve(result as Record<string, any>)
-                            : reject(
-                                  new Said(
-                                      "Codex could not read the limits: run codex login, then try again.",
-                                  ),
-                              ),
-                    );
-                }
-            } catch (error) {
-                finish(() => reject(error));
-            }
-        });
-
-        send({
-            method: "initialize",
-            id: 0,
-            params: {
-                clientInfo: {
-                    name: "pi_pocket_usage",
-                    title: "Pi Pocket subscription usage",
-                    version: "1.0.0",
-                },
-                capabilities: null,
-            },
-        });
-    });
+            return pending;
+        },
+    };
 }
 
 export default function createSubscriptionUsage(_host: unknown, web: Web) {
     // Pi's own models and sign-ins: `getAuth` renews an expiring subscription token under Pi's lock, as Pi does.
     let runtime: Promise<ModelRuntime> | undefined;
-    let last: { at: number; reports: Report[] } | undefined;
-    let pending: Promise<{ at: number; reports: Report[] }> | undefined;
-    // Turning the module off, or a new version of it, stops the reads still running, and Codex with them: the module
-    // is gone once every Codex it started ended (one that ignores being asked to stop is killed after 2 s).
+    // Turning the module off, or a new version of it, stops the reads still running, and the CLIs with them: the module
+    // is gone once every CLI it started ended (one that ignores being asked to stop is killed after 2 s).
     const alive = new AbortController();
     const children = new Set<ChildProcess>();
 
@@ -557,60 +487,51 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
             }
 
             const data = (await response.json()) as Record<string, any>;
-            let limits: Limit[];
-
-            if (Array.isArray(data.limits)) {
-                limits = data.limits
-                    .filter((limit: unknown) => limit !== null && typeof limit === "object")
-                    .map((limit: Record<string, any>) => {
-                        const percent = percentOf(limit.percent);
-
-                        return {
-                            label: claudeLabel(limit),
-                            percent,
-                            ...resetOf(limit.resets_at),
-                            level: levelOf(percent, limit.severity),
-                            binding: limit.is_active === true,
-                        };
-                    });
-            } else {
-                // An older answer: the 5-hour and weekly windows alone.
-                limits = [
-                    ["five_hour", "5-hour session"],
-                    ["seven_day", "Week, all models"],
-                ].flatMap(([field, label]) => {
-                    const window = data[field!];
-
-                    if (window === null || typeof window !== "object") {
-                        return [];
-                    }
-
-                    const percent = percentOf(window.utilization);
-
-                    return [
-                        {
-                            label: label!,
-                            percent,
-                            ...resetOf(window.resets_at),
-                            level: levelOf(percent),
-                        },
-                    ];
-                });
-            }
-
             return {
                 id: "anthropic",
                 name,
                 ok: true,
-                limits,
-                notes: [
-                    data.extra_usage?.is_enabled === true
-                        ? "Extra usage is on."
-                        : "Extra usage is off.",
-                ],
+                limits: claudeLimits(data),
+                notes: [extraUsage(data)],
             };
         } catch (error) {
             return { id: "anthropic", name, ok: false, error: failed(error) };
+        }
+    }
+
+    /** The plan that Claude Code is signed in to. Without Claude Code, or a plan in it, the page leaves it out. */
+    async function claudeCode(signal: AbortSignal): Promise<Report | undefined> {
+        const name = "Claude Code";
+
+        try {
+            const data = await askClaudeCode(signal, children);
+
+            if (data?.rate_limits_available !== true) {
+                return undefined;
+            }
+
+            const usage = data.rate_limits;
+
+            if (usage === null || typeof usage !== "object") {
+                throw new Said("Claude Code could not read its plan's usage: try again later.");
+            }
+
+            const plan = data.subscription_type;
+
+            return {
+                id: "claude-code",
+                name,
+                ok: true,
+                limits: claudeLimits(usage),
+                notes: [
+                    typeof plan === "string" && plan !== ""
+                        ? `${capitalized(plan)} plan, from Claude Code's sign-in.`
+                        : "From Claude Code's sign-in.",
+                    extraUsage(usage),
+                ],
+            };
+        } catch (error) {
+            return { id: "claude-code", name, ok: false, error: failed(error) };
         }
     }
 
@@ -1107,49 +1028,58 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
         }
     }
 
+    const limit = () => AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), alive.signal]);
+
     /** Every service at once, each on its own: one that fails leaves the others' answers. */
-    const read = async () => {
-        const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), alive.signal]);
-        const reports = (
-            await Promise.all([
-                claude(signal),
-                chatGpt(signal),
-                openCodeGo(signal),
-                grok(signal),
-                zai(signal),
-                miniMax(signal),
-                deepSeek(signal),
-            ])
-        )
-            .filter((report): report is Report => report !== undefined)
+    const services = kept(async () => {
+        const signal = limit();
+        const reports = await Promise.all([
+            claude(signal),
+            chatGpt(signal),
+            openCodeGo(signal),
+            grok(signal),
+            zai(signal),
+            miniMax(signal),
+            deepSeek(signal),
+        ]);
+
+        return reports.filter((report): report is Report => report !== undefined);
+    });
+
+    /** Claude Code apart from the rest: it is started only for a person who looks, or for a session that runs on it. */
+    const code = kept(async () => {
+        const report = await claudeCode(limit());
+
+        return report === undefined ? [] : [report];
+    });
+
+    /** Every plan, for the page and the command. In the background, Claude Code's is only what was read lately. */
+    const usage = async (fresh: boolean, background = false) => {
+        const lately = code.last();
+        const [rest, own] = await Promise.all([
+            services.get(fresh, FRESH_MS),
+            background
+                ? lately !== undefined && Date.now() - lately.at < STATUS_MAX_AGE_MS
+                    ? lately
+                    : undefined
+                : code.get(fresh, STATUS_MAX_AGE_MS),
+        ]);
+
+        return {
+            // The oldest of the two: no number is older than the page says.
+            at: Math.min(rest.at, own?.at ?? Infinity),
             // The plans that answered first, each group in its own order: what failed goes to the end.
-            .sort((a, b) => Number(b.ok) - Number(a.ok));
-
-        last = { at: Date.now(), reports };
-
-        return last;
+            reports: [...(own?.value ?? []), ...rest.value].sort(
+                (a, b) => Number(b.ok) - Number(a.ok),
+            ),
+        };
     };
 
-    /**
-     * The last answer while it is fresh, else a new read: one at a time, shared by the page, the command, and the
-     * status line. `maxAge` lets the status line accept an older reading, so it asks the services less often.
-     */
-    const usage = (fresh: boolean, maxAge = FRESH_MS) => {
-        const age = last === undefined ? Infinity : Date.now() - last.at;
-
-        if (last !== undefined && (age < MIN_GAP_MS || (!fresh && age < maxAge))) {
-            return Promise.resolve(last);
-        }
-
-        pending ??= read().finally(() => {
-            pending = undefined;
-        });
-
-        return pending;
-    };
-
-    // GET /api/x/subscription-usage/usage, and ?fresh=1 to ask again now. The owner's alone (the default).
-    web.route("GET", "usage", ({ query }) => usage(query.get("fresh") === "1"));
+    // GET /api/x/subscription-usage/usage, ?fresh=1 to ask again now, and ?background=1 for the rail's badge, which
+    // does not start Claude Code. The owner's alone (the default).
+    web.route("GET", "usage", ({ query }) =>
+        usage(query.get("fresh") === "1", query.get("background") === "1"),
+    );
 
     // GET /api/x/subscription-usage/quota/:source: the quota of the plan that the model in that session belongs to.
     // The model comes from the bound session, never from the browser. A reading up to 5 minutes old is enough, so a
@@ -1165,20 +1095,24 @@ export default function createSubscriptionUsage(_host: unknown, web: Web) {
 
                 if (mapped === undefined) {
                     return {
-                        at: last?.at ?? null,
+                        at: services.last()?.at ?? null,
                         model: model ?? null,
                         label: null,
                         report: null,
                     };
                 }
 
-                const data = await usage(query.get("fresh") === "1", STATUS_MAX_AGE_MS);
-                const report = data.reports.find(
+                const fresh = query.get("fresh") === "1";
+                const { at, value } =
+                    mapped.report === "claude-code"
+                        ? await code.get(fresh, STATUS_MAX_AGE_MS)
+                        : await services.get(fresh, STATUS_MAX_AGE_MS);
+                const report = value.find(
                     (each): each is OkReport => each.id === mapped.report && each.ok,
                 );
 
                 return {
-                    at: data.at,
+                    at,
                     model: model ?? null,
                     label: mapped.label,
                     report: report ?? null,

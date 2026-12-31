@@ -683,9 +683,10 @@ export default function setup(pocket) {
         });
     }
 
-    // A reading in the background for the badge, while this tab is open; the server keeps answers a minute.
+    // A reading in the background for the badge, while this tab is open; the server keeps answers a minute, and does not
+    // start Claude Code for it.
     const check = () =>
-        pocket.api("usage").then(
+        pocket.api("usage?background=1").then(
             (data) => {
                 try {
                     badge(data);
